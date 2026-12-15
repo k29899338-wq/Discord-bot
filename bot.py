@@ -1,0 +1,313 @@
+import discord
+from discord.ext import commands, tasks
+from discord import ui, app_commands
+import aiohttp
+import asyncio
+import datetime
+import io
+import json
+import os
+
+TOKEN = "MTQ5ODIwNzU0Njk3MDczNDY4Mw.Gsdkrj.GNhzjdG-e-Kl95i7ZenqVYE7Fy7VmRM-yIpyuk"
+CONFIG_FILE = "config.json"
+
+DEFAULT_CONFIG = {
+    "register_role_id": 1580992806028050472,
+    "ticket_category_id": 1574390245103771708,
+    "log_channel_id": 1571849882229276772,
+    "auto_close_hours": 24,
+    "staff_role_ids": [
+        1576595531080278156,
+        1571844584567210014,
+        1571842867670945874,
+        1571844398105235466,
+        1573708262686073003,
+        1582317234582458388
+    ],
+    "blocked_role_ids": [
+        1573696347578699826
+    ]
+}
+
+def load_config():
+    if not os.path.exists(CONFIG_FILE):
+        save_config(DEFAULT_CONFIG)
+        return DEFAULT_CONFIG.copy()
+    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+def save_config(data):
+    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=4)
+
+config = load_config()
+
+intents = discord.Intents.default()
+intents.members = False
+intents.message_content = False
+bot = commands.Bot(command_prefix="!", intents=intents)
+
+async def check_roblox_user(username: str):
+    domain = "roblox" + ".com"
+    url = f"https://users.{domain}/v1/usernames/users"
+    payload = {"usernames": [username], "excludeBannedUsers": False}
+    async with aiohttp.ClientSession() as session:
+        async with session.post(url, json=payload) as response:
+            if response.status == 200:
+                data = await response.json()
+                if data.get("data") and len(data["data"]) > 0:
+                    user_info = data["data"][0]
+                    user_id = user_info["id"]
+                    thumb_url = f"https://thumbnails.{domain}/v1/users/avatar-headshot?userIds={user_id}&size=150x150&format=Png&isCircular=false"
+                    async with session.get(thumb_url) as thumb_res:
+                        avatar_url = None
+                        if thumb_res.status == 200:
+                            thumb_data = await thumb_res.json()
+                            if thumb_data.get("data"):
+                                avatar_url = thumb_data["data"][0].get("imageUrl")
+                    user_info["avatar_url"] = avatar_url
+                    return user_info
+    return None
+
+class RegisterModal(ui.Modal, title="📋 แบบฟอร์มลงทะเบียนสมาชิก"):
+    roblox_username = ui.TextInput(label="ชื่อผู้ใช้งาน Roblox (Username)", placeholder="กรอกชื่อ ID เกมของคุณ (ห้ามใช้ Display Name)", required=True, min_length=3, max_length=20)
+    nickname = ui.TextInput(label="ชื่อเล่นของคุณ (สำหรับเรียกในดิสคอร์ด)", placeholder="เช่น บีม, นนท์, ต้น", required=True, max_length=15)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        username_input = self.roblox_username.value.strip()
+        nick_input = self.nickname.value.strip()
+        roblox_data = await check_roblox_user(username_input)
+
+        if roblox_data:
+            role = interaction.guild.get_role(config["register_role_id"])
+            if not role:
+                await interaction.followup.send("❌ ไม่พบยศที่ตั้งค่าไว้ กรุณาแจ้งแอดมิน", ephemeral=True)
+                return
+            try:
+                await interaction.user.add_roles(role)
+                try:
+                    new_nick = f"{nick_input} ({roblox_data['name']})"
+                    await interaction.user.edit(nick=new_nick[:32])
+                except discord.Forbidden:
+                    pass
+                domain = "roblox" + ".com"
+                profile_link = f"https://www.{domain}/users/{roblox_data['id']}/profile"
+                embed = discord.Embed(
+                    title="✅ ลงทะเบียนสำเร็จ!",
+                    description=f"**ชื่อเล่น:** {nick_input}\n**บัญชี Roblox:** `{roblox_data['name']}` (ID: `{roblox_data['id']}`)\n**ลิงก์โปรไฟล์:** [คลิกดูตัวละคร]({profile_link})\n\nคุณได้รับยศ **{role.name}** เรียบร้อยแล้ว ยินดีต้อนรับครับ!",
+                    color=discord.Color.green()
+                )
+                if roblox_data.get("avatar_url"):
+                    embed.set_thumbnail(url=roblox_data["avatar_url"])
+                await interaction.followup.send(embed=embed, ephemeral=True)
+            except discord.Forbidden:
+                await interaction.followup.send("❌ บอทไม่มีสิทธิ์แจกยศนี้ (แอดมินต้องลากยศบอทให้สูงกว่ายศที่จะแจก)", ephemeral=True)
+        else:
+            await interaction.followup.send(f"❌ **ลงทะเบียนไม่ผ่าน: ไม่พบบัญชีชื่อ `{username_input}` ใน Roblox**\nกรุณากดปุ่มสมัครใหม่อีกครั้ง และตรวจสอบตัวสะกดให้ถูกต้อง", ephemeral=True)
+
+class RegisterButtonView(ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @ui.button(label="📝 กดปุ่มเพื่อสมัครสมาชิก", style=discord.ButtonStyle.success, custom_id="open_register_modal")
+    async def register_button(self, interaction: discord.Interaction, button: ui.Button):
+        await interaction.response.send_modal(RegisterModal())
+async def close_and_delete_ticket(channel: discord.TextChannel, reason: str):
+    log_channel = bot.get_channel(config["log_channel_id"])
+    if log_channel:
+        messages = []
+        async for msg in channel.history(limit=None, oldest_first=True):
+            time_str = msg.created_at.strftime("%Y-%m-%d %H:%M:%S")
+            messages.append(f"[{time_str}] {msg.author.name}: {msg.content}")
+        transcript_text = "\n".join(messages) if messages else "ไม่มีข้อความในห้องนี้"
+        file = discord.File(io.BytesIO(transcript_text.encode("utf-8")), filename=f"{channel.name}-transcript.txt")
+        embed = discord.Embed(title="📁 บันทึกการปิดและลบ Ticket", description=f"**ห้อง:** `{channel.name}`\n**สาเหตุ:** {reason}", color=discord.Color.orange(), timestamp=datetime.datetime.now(datetime.timezone.utc))
+        await log_channel.send(embed=embed, file=file)
+    await channel.delete()
+
+class TicketControlView(ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @ui.button(label="🔒 ปิด Ticket (ลบห้อง)", style=discord.ButtonStyle.danger, custom_id="close_ticket_btn")
+    async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.channel.name.startswith("pinned-"):
+            await interaction.response.send_message("❌ **ห้องนี้ถูกตั้งค่า 'ห้ามลบ' ไว้!**\nหากต้องการลบห้องนี้ แอดมินต้องกดปุ่ม `📌 ปักหมุด (ห้ามลบ)` เพื่อปลดล็อกก่อนครับ", ephemeral=True)
+            return
+        await interaction.response.send_message("กำลังบันทึกประวัติแชตและลบห้องนี้ใน 5 วินาที...")
+        await asyncio.sleep(5)
+        await close_and_delete_ticket(interaction.channel, f"ปิดโดย {interaction.user.mention}")
+
+    @ui.button(label="📌 ปักหมุด (ห้ามลบ)", style=discord.ButtonStyle.secondary, custom_id="toggle_pin_ticket_btn")
+    async def toggle_pin(self, interaction: discord.Interaction, button: discord.ui.Button):
+        is_staff = any(role.id in config["staff_role_ids"] for role in interaction.user.roles)
+        if not is_staff and not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("❌ เฉพาะแอดมินเท่านั้นที่สามารถตั้งค่าห้ามลบห้องได้", ephemeral=True)
+            return
+        channel = interaction.channel
+        if channel.name.startswith("ticket-"):
+            await channel.edit(name=channel.name.replace("ticket-", "pinned-", 1))
+            await interaction.response.send_message(f"📌 **{interaction.user.mention} ตั้งค่าห้องนี้เป็น 'ห้ามลบ' แล้ว**")
+        elif channel.name.startswith("pinned-"):
+            await channel.edit(name=channel.name.replace("pinned-", "ticket-", 1))
+            await interaction.response.send_message(f"🔓 **{interaction.user.mention} ยกเลิกสถานะห้ามลบแล้ว**")
+
+class CreateTicketView(ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @ui.button(label="📩 เปิด Ticket", style=discord.ButtonStyle.primary, custom_id="create_ticket_btn")
+    async def create_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild = interaction.guild
+        category = guild.get_channel(config["ticket_category_id"])
+        if not category:
+            await interaction.response.send_message("❌ ตั้งค่า Category ไม่ถูกต้อง กรุณาใช้คำสั่ง `/set_ticket_category`", ephemeral=True)
+            return
+        uname = interaction.user.name.lower()
+        existing = discord.utils.get(category.text_channels, name=f"ticket-{uname}") or discord.utils.get(category.text_channels, name=f"pinned-{uname}")
+        if existing:
+            await interaction.response.send_message(f"คุณมีห้องที่เปิดอยู่แล้ว: {existing.mention}", ephemeral=True)
+            return
+
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False),
+            interaction.user: discord.PermissionOverwrite(read_messages=True, send_messages=True),
+            guild.me: discord.PermissionOverwrite(read_messages=True, send_messages=True)
+        }
+        for role_id in config["staff_role_ids"]:
+            role = guild.get_role(role_id)
+            if role:
+                overwrites[role] = discord.PermissionOverwrite(read_messages=True, send_messages=True)
+        for blocked_id in config["blocked_role_ids"]:
+            blocked_role = guild.get_role(blocked_id)
+            if blocked_role:
+                overwrites[blocked_role] = discord.PermissionOverwrite(read_messages=False, send_messages=False)
+
+        ticket_channel = await guild.create_text_channel(name=f"ticket-{interaction.user.name}", category=category, overwrites=overwrites)
+        await interaction.response.send_message(f"สร้างห้องเรียบร้อยแล้ว: {ticket_channel.mention}", ephemeral=True)
+        await ticket_channel.send(f"สวัสดี {interaction.user.mention} กรุณาแจ้งรายละเอียดที่ต้องการติดต่อ\n*(ระบบจะลบห้องอัตโนมัติหากไม่มีการพูดคุยเกิน {config['auto_close_hours']} ชั่วโมง ยกเว้นห้องที่แอดมินกดปักหมุดไว้)*", view=TicketControlView())
+
+@tasks.loop(minutes=15)
+async def check_inactive_tickets():
+    category = bot.get_channel(config["ticket_category_id"])
+    if not category:
+        return
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for channel in category.text_channels:
+        if channel.name.startswith("ticket-"):
+            last_msg = [msg async for msg in channel.history(limit=1)]
+            last_time = last_msg[0].created_at if last_msg else channel.created_at
+            if (now - last_time).total_seconds() >= config["auto_close_hours"] * 3600:
+                await channel.send("⏰ ไม่มีข้อความตอบกลับตามเวลาที่กำหนด ระบบกำลังบันทึกประวัติและลบห้องอัตโนมัติ...")
+                await asyncio.sleep(5)
+                await close_and_delete_ticket(channel, "ลบอัตโนมัติ (ไม่มีการตอบกลับตามเวลาที่กำหนด)")
+@bot.tree.command(name="setup_register", description="เสกปุ่มลงทะเบียนรับยศ Roblox ในห้องนี้")
+@app_commands.default_permissions(administrator=True)
+async def slash_setup_register(interaction: discord.Interaction):
+    embed = discord.Embed(title="📌 ลงทะเบียนเข้าใช้งานเซิร์ฟเวอร์", description="กรุณากดปุ่มสีเขียวด้านล่างเพื่อเปิดแบบฟอร์มสมัครสมาชิก\nระบบจะตรวจสอบชื่อ **Roblox** ของคุณก่อนอนุมัติยศอัตโนมัติครับ", color=discord.Color.green())
+    await interaction.channel.send(embed=embed, view=RegisterButtonView())
+    await interaction.response.send_message("✅ สร้างปุ่มลงทะเบียนเรียบร้อยแล้ว", ephemeral=True)
+
+@bot.tree.command(name="setup_ticket", description="เสกปุ่มเปิด Ticket ในห้องนี้")
+@app_commands.default_permissions(administrator=True)
+async def slash_setup_ticket(interaction: discord.Interaction):
+    embed = discord.Embed(title="🎫 ศูนย์ช่วยเหลือ / ติดต่อแอดมิน", description="กดปุ่มด้านล่างเพื่อเปิดห้องสนทนาส่วนตัวกับทีมงาน", color=discord.Color.blue())
+    await interaction.channel.send(embed=embed, view=CreateTicketView())
+    await interaction.response.send_message("✅ สร้างปุ่มเปิด Ticket เรียบร้อยแล้ว", ephemeral=True)
+
+@bot.tree.command(name="add_staff_role", description="เพิ่มยศทีมงานที่เห็นและตอบ Ticket ได้")
+@app_commands.default_permissions(administrator=True)
+async def add_staff_role(interaction: discord.Interaction, role: discord.Role):
+    if role.id not in config["staff_role_ids"]:
+        config["staff_role_ids"].append(role.id)
+        save_config(config)
+        await interaction.response.send_message(f"✅ เพิ่มยศ {role.mention} เข้าในทีมงาน Ticket แล้ว", ephemeral=True)
+    else:
+        await interaction.response.send_message(f"⚠️ ยศ {role.mention} อยู่ในรายชื่อทีมงานอยู่แล้ว", ephemeral=True)
+
+@bot.tree.command(name="remove_staff_role", description="ลบยศทีมงานออกจาก Ticket")
+@app_commands.default_permissions(administrator=True)
+async def remove_staff_role(interaction: discord.Interaction, role: discord.Role):
+    if role.id in config["staff_role_ids"]:
+        config["staff_role_ids"].remove(role.id)
+        save_config(config)
+        await interaction.response.send_message(f"✅ ลบยศ {role.mention} ออกจากทีมงาน Ticket แล้ว", ephemeral=True)
+    else:
+        await interaction.response.send_message(f"⚠️ ไม่พบยศ {role.mention} ในรายชื่อทีมงาน", ephemeral=True)
+
+@bot.tree.command(name="block_ticket_role", description="บล็อกยศห้ามเห็นและห้ามตอบ Ticket (เช่น ยศ CC)")
+@app_commands.default_permissions(administrator=True)
+async def block_ticket_role(interaction: discord.Interaction, role: discord.Role):
+    if role.id not in config["blocked_role_ids"]:
+        config["blocked_role_ids"].append(role.id)
+        if role.id in config["staff_role_ids"]:
+            config["staff_role_ids"].remove(role.id)
+        save_config(config)
+        await interaction.response.send_message(f"🚫 บล็อกยศ {role.mention} ไม่ให้เห็นและตอบ Ticket แล้ว", ephemeral=True)
+    else:
+        await interaction.response.send_message(f"⚠️ ยศ {role.mention} ถูกบล็อกอยู่แล้ว", ephemeral=True)
+
+@bot.tree.command(name="unblock_ticket_role", description="ปลดบล็อกยศที่ถูกห้ามเห็น Ticket")
+@app_commands.default_permissions(administrator=True)
+async def unblock_ticket_role(interaction: discord.Interaction, role: discord.Role):
+    if role.id in config["blocked_role_ids"]:
+        config["blocked_role_ids"].remove(role.id)
+        save_config(config)
+        await interaction.response.send_message(f"✅ ปลดบล็อกยศ {role.mention} เรียบร้อยแล้ว", ephemeral=True)
+    else:
+        await interaction.response.send_message(f"⚠️ ยศ {role.mention} ไม่ได้ถูกบล็อกไว้", ephemeral=True)
+
+@bot.tree.command(name="set_ticket_category", description="ตั้งค่าหมวดหมู่ (Category) สำหรับสร้างห้อง Ticket")
+@app_commands.default_permissions(administrator=True)
+async def set_ticket_category(interaction: discord.Interaction, category: discord.CategoryChannel):
+    config["ticket_category_id"] = category.id
+    save_config(config)
+    await interaction.response.send_message(f"✅ ตั้งค่าหมวดหมู่ Ticket เป็น **{category.name}** แล้ว", ephemeral=True)
+
+@bot.tree.command(name="set_log_channel", description="ตั้งค่าห้องสำหรับเก็บไฟล์ประวัติแชต (Log)")
+@app_commands.default_permissions(administrator=True)
+async def set_log_channel(interaction: discord.Interaction, channel: discord.TextChannel):
+    config["log_channel_id"] = channel.id
+    save_config(config)
+    await interaction.response.send_message(f"✅ ตั้งค่าห้องเก็บประวัติแชตเป็น {channel.mention} แล้ว", ephemeral=True)
+
+@bot.tree.command(name="set_register_role", description="ตั้งค่ายศที่จะแจกเมื่อลงทะเบียน Roblox สำเร็จ")
+@app_commands.default_permissions(administrator=True)
+async def set_register_role(interaction: discord.Interaction, role: discord.Role):
+    config["register_role_id"] = role.id
+    save_config(config)
+    await interaction.response.send_message(f"✅ ตั้งค่ายศลงทะเบียนเป็น {role.mention} แล้ว", ephemeral=True)
+
+@bot.tree.command(name="set_auto_close", description="ตั้งเวลาลบห้อง Ticket อัตโนมัติ (ชั่วโมง)")
+@app_commands.default_permissions(administrator=True)
+async def set_auto_close(interaction: discord.Interaction, hours: int):
+    config["auto_close_hours"] = hours
+    save_config(config)
+    await interaction.response.send_message(f"✅ ตั้งเวลาลบห้องอัตโนมัติเป็น **{hours} ชั่วโมง** แล้ว", ephemeral=True)
+
+@bot.tree.command(name="view_config", description="ดูการตั้งค่าปัจจุบันทั้งหมดของบอท")
+@app_commands.default_permissions(administrator=True)
+async def view_config(interaction: discord.Interaction):
+    staff_mentions = [f"<@&{rid}>" for rid in config["staff_role_ids"]]
+    blocked_mentions = [f"<@&{rid}>" for rid in config["blocked_role_ids"]]
+    embed = discord.Embed(title="⚙️ การตั้งค่าระบบบอทปัจจุบัน", color=discord.Color.blue())
+    embed.add_field(name="ยศรับลงทะเบียน", value=f"<@&{config['register_role_id']}>", inline=True)
+    embed.add_field(name="หมวดหมู่ Ticket", value=f"<#{config['ticket_category_id']}>", inline=True)
+    embed.add_field(name="ห้อง Log แชต", value=f"<#{config['log_channel_id']}>", inline=True)
+    embed.add_field(name="เวลาลบอัตโนมัติ", value=f"{config['auto_close_hours']} ชั่วโมง", inline=True)
+    embed.add_field(name="ยศทีมงาน (เห็น/ตอบได้)", value=", ".join(staff_mentions) or "ไม่มี", inline=False)
+    embed.add_field(name="ยศที่ถูกบล็อก (ห้ามเห็น)", value=", ".join(blocked_mentions) or "ไม่มี", inline=False)
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+@bot.event
+async def on_ready():
+    bot.add_view(RegisterButtonView())
+    bot.add_view(CreateTicketView())
+    bot.add_view(TicketControlView())
+    if not check_inactive_tickets.is_running():
+        check_inactive_tickets.start()
+    await bot.tree.sync()
+    print(f"บอทออนไลน์พร้อมใช้งานคำสั่ง / แล้ว: {bot.user}")
+
+bot.run(TOKEN)
