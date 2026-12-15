@@ -8,7 +8,7 @@ import io
 import json
 import os
 
-TOKEN = "MTQ5ODIwNzU0Njk3MDczNDY4Mw.Gsdkrj.GNhzjdG-e-Kl95i7ZenqVYE7Fy7VmRM-yIpyuk"
+TOKEN = os.getenv("TOKEN")
 CONFIG_FILE = "config.json"
 
 DEFAULT_CONFIG = {
