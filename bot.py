@@ -209,7 +209,7 @@ class BanReportModal(ui.Modal, title="🚫 แบบฟอร์มแจ้ง�
     player_id = ui.TextInput(label="แจ้งแบน ID (ชื่อในเกม)", placeholder="เช่น Ao_msin2004 หรือ BOXMZA_M", required=True)
     reason = ui.TextInput(label="หมายเหตุ (สาเหตุ)", placeholder="เช่น จงใจสแปมคิว, โปร", required=True)
     punishment = ui.TextInput(label="รูปแบบการแบน / บทลงโทษ", placeholder="เช่น ใบส้ม, ตักเตือน+แบน 1 ชม., แบนถาวร", required=True)
-    evidence = ui.TextInput(label="ลิงก์หลักฐาน (ข้ามได้ถ้าส่งรูป/คลิปก่อนกดปุ่ม)", placeholder="วางลิงก์ที่นี่ หรือส่งไฟล์ในแชตก่อนกดปุ่มแจ้งแบน", required=False)
+    evidence = ui.TextInput(label="ลิงก์หลักฐาน (หรือส่งไฟล์ในแชตก่อน)", placeholder="วางลิงก์ที่นี่ (ข้ามได้ถ้าส่งรูป/คลิปในแชตแล้ว)", required=False)
 
     async def on_submit(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
