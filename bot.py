@@ -15,6 +15,7 @@ DEFAULT_CONFIG = {
     "register_role_id": 1580992806028050472,
     "ticket_category_id": 1574390245103771708,
     "log_channel_id": 1571849882229276772,
+    "ban_channel_id": 1576243031160397944,
     "auto_close_hours": 24,
     "staff_role_ids": [
         1576595531080278156,
@@ -113,6 +114,7 @@ class RegisterButtonView(ui.View):
     @ui.button(label="📝 กดปุ่มเพื่อสมัครสมาชิก", style=discord.ButtonStyle.success, custom_id="open_register_modal")
     async def register_button(self, interaction: discord.Interaction, button: ui.Button):
         await interaction.response.send_modal(RegisterModal())
+
 async def close_and_delete_ticket(channel: discord.TextChannel, reason: str):
     log_channel = bot.get_channel(config["log_channel_id"])
     if log_channel:
@@ -131,7 +133,7 @@ class TicketControlView(ui.View):
         super().__init__(timeout=None)
 
     @ui.button(label="🔒 ปิด Ticket (ลบห้อง)", style=discord.ButtonStyle.danger, custom_id="close_ticket_btn")
-    async def close_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def close_ticket(self, interaction: discord.Interaction, button: ui.Button):
         if interaction.channel.name.startswith("pinned-"):
             await interaction.response.send_message("❌ **ห้องนี้ถูกตั้งค่า 'ห้ามลบ' ไว้!**\nหากต้องการลบห้องนี้ แอดมินต้องกดปุ่ม `📌 ปักหมุด (ห้ามลบ)` เพื่อปลดล็อกก่อนครับ", ephemeral=True)
             return
@@ -140,7 +142,7 @@ class TicketControlView(ui.View):
         await close_and_delete_ticket(interaction.channel, f"ปิดโดย {interaction.user.mention}")
 
     @ui.button(label="📌 ปักหมุด (ห้ามลบ)", style=discord.ButtonStyle.secondary, custom_id="toggle_pin_ticket_btn")
-    async def toggle_pin(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def toggle_pin(self, interaction: discord.Interaction, button: ui.Button):
         is_staff = any(role.id in config["staff_role_ids"] for role in interaction.user.roles)
         if not is_staff and not interaction.user.guild_permissions.administrator:
             await interaction.response.send_message("❌ เฉพาะแอดมินเท่านั้นที่สามารถตั้งค่าห้ามลบห้องได้", ephemeral=True)
@@ -158,7 +160,7 @@ class CreateTicketView(ui.View):
         super().__init__(timeout=None)
 
     @ui.button(label="📩 เปิด Ticket", style=discord.ButtonStyle.primary, custom_id="create_ticket_btn")
-    async def create_ticket(self, interaction: discord.Interaction, button: discord.ui.Button):
+    async def create_ticket(self, interaction: discord.Interaction, button: ui.Button):
         guild = interaction.guild
         category = guild.get_channel(config["ticket_category_id"])
         if not category:
@@ -202,6 +204,44 @@ async def check_inactive_tickets():
                 await channel.send("⏰ ไม่มีข้อความตอบกลับตามเวลาที่กำหนด ระบบกำลังบันทึกประวัติและลบห้องอัตโนมัติ...")
                 await asyncio.sleep(5)
                 await close_and_delete_ticket(channel, "ลบอัตโนมัติ (ไม่มีการตอบกลับตามเวลาที่กำหนด)")
+
+class BanReportModal(ui.Modal, title="🚫 แบบฟอร์มแจ้งแบน / ตักเตือน"):
+    player_id = ui.TextInput(label="แจ้งแบน ID (ชื่อในเกม)", placeholder="เช่น Ao_msin2004 หรือ BOXMZA_M", required=True)
+    reason = ui.TextInput(label="หมายเหตุ (สาเหตุ)", placeholder="เช่น จงใจสแปมคิว, โปร", required=True)
+    punishment = ui.TextInput(label="รูปแบบการแบน / บทลงโทษ", placeholder="เช่น ใบส้ม, ตักเตือน+แบน 1 ชม., แบนถาวร", required=True)
+    evidence = ui.TextInput(label="ลิงก์หลักฐาน (รูปภาพ / คลิป / Google Drive)", placeholder="วางลิงก์หลักฐานที่นี่ (ถ้าไม่มีให้เว้นว่างไว้)", required=False)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        channel_id = config.get("ban_channel_id", 1576243031160397944)
+        channel = interaction.guild.get_channel(channel_id)
+        if not channel:
+            await interaction.response.send_message("❌ ไม่พบห้องแจ้งแบน กรุณาใช้คำสั่ง `/set_ban_channel` เพื่อตั้งค่าห้อง", ephemeral=True)
+            return
+
+        msg = (
+            f"**แจ้งแบนid :** {self.player_id.value}\n"
+            f"**หมายเหตุ :** {self.reason.value}\n"
+            f"**รูปแบบการแบน :** {self.punishment.value}\n"
+        )
+        if self.evidence.value:
+            msg += f"{self.evidence.value}\n"
+        msg += "@everyone"
+
+        await channel.send(msg)
+        await interaction.response.send_message("✅ ส่งประกาศแจ้งแบนเรียบร้อยแล้ว!", ephemeral=True)
+
+class BanButtonView(ui.View):
+    def __init__(self):
+        super().__init__(timeout=None)
+
+    @ui.button(label="📝 กดปุ่มเพื่อแจ้งแบน / ตักเตือน", style=discord.ButtonStyle.danger, custom_id="open_ban_modal")
+    async def ban_button(self, interaction: discord.Interaction, button: ui.Button):
+        is_staff = any(role.id in config["staff_role_ids"] for role in interaction.user.roles)
+        if not is_staff and not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("❌ เฉพาะทีมงานหรือแอดมินเท่านั้นที่สามารถกดปุ่มนี้ได้", ephemeral=True)
+            return
+        await interaction.response.send_modal(BanReportModal())
+
 @bot.tree.command(name="setup_register", description="เสกปุ่มลงทะเบียนรับยศ Roblox ในห้องนี้")
 @app_commands.default_permissions(administrator=True)
 async def slash_setup_register(interaction: discord.Interaction):
@@ -215,6 +255,20 @@ async def slash_setup_ticket(interaction: discord.Interaction):
     embed = discord.Embed(title="🎫 ศูนย์ช่วยเหลือ / ติดต่อแอดมิน", description="กดปุ่มด้านล่างเพื่อเปิดห้องสนทนาส่วนตัวกับทีมงาน", color=discord.Color.blue())
     await interaction.channel.send(embed=embed, view=CreateTicketView())
     await interaction.response.send_message("✅ สร้างปุ่มเปิด Ticket เรียบร้อยแล้ว", ephemeral=True)
+
+@bot.tree.command(name="setup_ban", description="เสกปุ่มแจ้งแบน / ตักเตือนผู้เล่นในห้องนี้")
+@app_commands.default_permissions(administrator=True)
+async def slash_setup_ban(interaction: discord.Interaction):
+    embed = discord.Embed(title="🚫 ระบบแจ้งแบน / ตักเตือนผู้เล่น", description="กดปุ่มสีแดงด้านล่างเพื่อเปิดแบบฟอร์มกรอกข้อมูล ระบบจะจัดหน้าและส่งเข้าห้องประกาศให้อัตโนมัติ", color=discord.Color.red())
+    await interaction.channel.send(embed=embed, view=BanButtonView())
+    await interaction.response.send_message("✅ สร้างปุ่มแจ้งแบนเรียบร้อยแล้ว", ephemeral=True)
+
+@bot.tree.command(name="set_ban_channel", description="ตั้งค่าห้องสำหรับส่งประกาศแจ้งแบน")
+@app_commands.default_permissions(administrator=True)
+async def set_ban_channel(interaction: discord.Interaction, channel: discord.TextChannel):
+    config["ban_channel_id"] = channel.id
+    save_config(config)
+    await interaction.response.send_message(f"✅ ตั้งค่าห้องแจ้งแบนเป็น {channel.mention} แล้ว", ephemeral=True)
 
 @bot.tree.command(name="add_staff_role", description="เพิ่มยศทีมงานที่เห็นและตอบ Ticket ได้")
 @app_commands.default_permissions(administrator=True)
@@ -291,10 +345,12 @@ async def set_auto_close(interaction: discord.Interaction, hours: int):
 async def view_config(interaction: discord.Interaction):
     staff_mentions = [f"<@&{rid}>" for rid in config["staff_role_ids"]]
     blocked_mentions = [f"<@&{rid}>" for rid in config["blocked_role_ids"]]
+    ban_ch_id = config.get("ban_channel_id", 1576243031160397944)
     embed = discord.Embed(title="⚙️ การตั้งค่าระบบบอทปัจจุบัน", color=discord.Color.blue())
     embed.add_field(name="ยศรับลงทะเบียน", value=f"<@&{config['register_role_id']}>", inline=True)
     embed.add_field(name="หมวดหมู่ Ticket", value=f"<#{config['ticket_category_id']}>", inline=True)
     embed.add_field(name="ห้อง Log แชต", value=f"<#{config['log_channel_id']}>", inline=True)
+    embed.add_field(name="ห้องแจ้งแบน", value=f"<#{ban_ch_id}>", inline=True)
     embed.add_field(name="เวลาลบอัตโนมัติ", value=f"{config['auto_close_hours']} ชั่วโมง", inline=True)
     embed.add_field(name="ยศทีมงาน (เห็น/ตอบได้)", value=", ".join(staff_mentions) or "ไม่มี", inline=False)
     embed.add_field(name="ยศที่ถูกบล็อก (ห้ามเห็น)", value=", ".join(blocked_mentions) or "ไม่มี", inline=False)
@@ -305,6 +361,7 @@ async def on_ready():
     bot.add_view(RegisterButtonView())
     bot.add_view(CreateTicketView())
     bot.add_view(TicketControlView())
+    bot.add_view(BanButtonView())
     if not check_inactive_tickets.is_running():
         check_inactive_tickets.start()
     await bot.tree.sync()
