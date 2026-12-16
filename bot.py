@@ -45,7 +45,7 @@ config = load_config()
 
 intents = discord.Intents.default()
 intents.members = False
-intents.message_content = False
+intents.message_content = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 async def check_roblox_user(username: str):
@@ -209,14 +209,28 @@ class BanReportModal(ui.Modal, title="🚫 แบบฟอร์มแจ้ง�
     player_id = ui.TextInput(label="แจ้งแบน ID (ชื่อในเกม)", placeholder="เช่น Ao_msin2004 หรือ BOXMZA_M", required=True)
     reason = ui.TextInput(label="หมายเหตุ (สาเหตุ)", placeholder="เช่น จงใจสแปมคิว, โปร", required=True)
     punishment = ui.TextInput(label="รูปแบบการแบน / บทลงโทษ", placeholder="เช่น ใบส้ม, ตักเตือน+แบน 1 ชม., แบนถาวร", required=True)
-    evidence = ui.TextInput(label="ลิงก์หลักฐาน (รูปภาพ / คลิป / Google Drive)", placeholder="วางลิงก์หลักฐานที่นี่ (ถ้าไม่มีให้เว้นว่างไว้)", required=False)
+    evidence = ui.TextInput(label="ลิงก์หลักฐาน (ข้ามได้ถ้าส่งรูป/คลิปก่อนกดปุ่ม)", placeholder="วางลิงก์ที่นี่ หรือส่งไฟล์ในแชตก่อนกดปุ่มแจ้งแบน", required=False)
 
     async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
         channel_id = config.get("ban_channel_id", 1576243031160397944)
         channel = interaction.guild.get_channel(channel_id)
         if not channel:
-            await interaction.response.send_message("❌ ไม่พบห้องแจ้งแบน กรุณาใช้คำสั่ง `/set_ban_channel` เพื่อตั้งค่าห้อง", ephemeral=True)
+            await interaction.followup.send("❌ ไม่พบห้องแจ้งแบน กรุณาใช้คำสั่ง `/set_ban_channel` เพื่อตั้งค่าห้อง", ephemeral=True)
             return
+
+        files_to_send = []
+        now = datetime.datetime.now(datetime.timezone.utc)
+        async for recent_msg in interaction.channel.history(limit=10):
+            if recent_msg.author.id == interaction.user.id and recent_msg.attachments:
+                if (now - recent_msg.created_at).total_seconds() <= 300:
+                    for att in recent_msg.attachments:
+                        files_to_send.append(await att.to_file())
+                    try:
+                        await recent_msg.delete()
+                    except discord.Forbidden:
+                        pass
+                break
 
         msg = (
             f"**แจ้งแบนid :** {self.player_id.value}\n"
@@ -227,8 +241,8 @@ class BanReportModal(ui.Modal, title="🚫 แบบฟอร์มแจ้ง�
             msg += f"{self.evidence.value}\n"
         msg += "@everyone"
 
-        await channel.send(msg)
-        await interaction.response.send_message("✅ ส่งประกาศแจ้งแบนเรียบร้อยแล้ว!", ephemeral=True)
+        await channel.send(content=msg, files=files_to_send)
+        await interaction.followup.send("✅ ส่งประกาศแจ้งแบนเรียบร้อยแล้ว!", ephemeral=True)
 
 class BanButtonView(ui.View):
     def __init__(self):
@@ -259,7 +273,11 @@ async def slash_setup_ticket(interaction: discord.Interaction):
 @bot.tree.command(name="setup_ban", description="เสกปุ่มแจ้งแบน / ตักเตือนผู้เล่นในห้องนี้")
 @app_commands.default_permissions(administrator=True)
 async def slash_setup_ban(interaction: discord.Interaction):
-    embed = discord.Embed(title="🚫 ระบบแจ้งแบน / ตักเตือนผู้เล่น", description="กดปุ่มสีแดงด้านล่างเพื่อเปิดแบบฟอร์มกรอกข้อมูล ระบบจะจัดหน้าและส่งเข้าห้องประกาศให้อัตโนมัติ", color=discord.Color.red())
+    embed = discord.Embed(
+        title="🚫 ระบบแจ้งแบน / ตักเตือนผู้เล่น",
+        description="1. (ถ้ามีรูปหรือวิดีโอหลักฐาน) **ส่งไฟล์ลงในห้องนี้ก่อน**\n2. กดปุ่มสีแดงด้านล่างเพื่อกรอกข้อมูล ระบบจะดึงไฟล์และส่งเข้าห้องประกาศให้อัตโนมัติ",
+        color=discord.Color.red()
+    )
     await interaction.channel.send(embed=embed, view=BanButtonView())
     await interaction.response.send_message("✅ สร้างปุ่มแจ้งแบนเรียบร้อยแล้ว", ephemeral=True)
 
