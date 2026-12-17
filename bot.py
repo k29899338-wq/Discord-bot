@@ -16,9 +16,8 @@ DEFAULT_CONFIG = {
     "ticket_category_id": 1574390245103771708,
     "log_channel_id": 1571849882229276772,
     "ban_channel_id": 1576243031160397944,
-    "auto_close_hours": 24,
+    "auto_close_hours": 1,
     "staff_role_ids": [
-        1576595531080278156,
         1571844584567210014,
         1571842867670945874,
         1571844398105235466,
@@ -26,7 +25,8 @@ DEFAULT_CONFIG = {
         1582317234582458388
     ],
     "blocked_role_ids": [
-        1573696347578699826
+        1573696347578699826,
+        1576595531080278156
     ]
 }
 
@@ -198,12 +198,15 @@ async def check_inactive_tickets():
     now = datetime.datetime.now(datetime.timezone.utc)
     for channel in category.text_channels:
         if channel.name.startswith("ticket-"):
-            last_msg = [msg async for msg in channel.history(limit=1)]
-            last_time = last_msg[0].created_at if last_msg else channel.created_at
-            if (now - last_time).total_seconds() >= config["auto_close_hours"] * 3600:
-                await channel.send("⏰ ไม่มีข้อความตอบกลับตามเวลาที่กำหนด ระบบกำลังบันทึกประวัติและลบห้องอัตโนมัติ...")
-                await asyncio.sleep(5)
-                await close_and_delete_ticket(channel, "ลบอัตโนมัติ (ไม่มีการตอบกลับตามเวลาที่กำหนด)")
+            try:
+                last_msg = [msg async for msg in channel.history(limit=1)]
+                last_time = last_msg[0].created_at if last_msg else channel.created_at
+                if (now - last_time).total_seconds() >= config["auto_close_hours"] * 3600:
+                    await channel.send("⏰ ไม่มีข้อความตอบกลับตามเวลาที่กำหนด ระบบกำลังบันทึกประวัติและลบห้องอัตโนมัติ...")
+                    await asyncio.sleep(5)
+                    await close_and_delete_ticket(channel, "ลบอัตโนมัติ (ไม่มีการตอบกลับตามเวลาที่กำหนด)")
+            except Exception as e:
+                print(f"Error checking channel {channel.name}: {e}")
 
 class BanReportModal(ui.Modal, title="🚫 แบบฟอร์มแจ้งแบน / ตักเตือน"):
     player_id = ui.TextInput(label="แจ้งแบน ID (ชื่อในเกม)", placeholder="เช่น Ao_msin2004 หรือ BOXMZA_M", required=True)
