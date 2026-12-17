@@ -7,6 +7,7 @@ import datetime
 import io
 import json
 import os
+import html
 
 TOKEN = os.getenv("TOKEN")
 CONFIG_FILE = "config.json"
@@ -118,14 +119,89 @@ class RegisterButtonView(ui.View):
 async def close_and_delete_ticket(channel: discord.TextChannel, reason: str):
     log_channel = bot.get_channel(config["log_channel_id"])
     if log_channel:
-        messages = []
+        html_rows = []
+        saved_files = []
+        msg_count = 0
+
         async for msg in channel.history(limit=None, oldest_first=True):
+            msg_count += 1
             time_str = msg.created_at.strftime("%Y-%m-%d %H:%M:%S")
-            messages.append(f"[{time_str}] {msg.author.name}: {msg.content}")
-        transcript_text = "\n".join(messages) if messages else "ไม่มีข้อความในห้องนี้"
-        file = discord.File(io.BytesIO(transcript_text.encode("utf-8")), filename=f"{channel.name}-transcript.txt")
-        embed = discord.Embed(title="📁 บันทึกการปิดและลบ Ticket", description=f"**ห้อง:** `{channel.name}`\n**สาเหตุ:** {reason}", color=discord.Color.orange(), timestamp=datetime.datetime.now(datetime.timezone.utc))
-        await log_channel.send(embed=embed, file=file)
+            author_name = html.escape(msg.author.display_name)
+            content_html = html.escape(msg.content).replace("\n", "<br>") if msg.content else ""
+
+            attachments_html = ""
+            for att in msg.attachments:
+                att_url = html.escape(att.url)
+                att_name = html.escape(att.filename)
+                if att.content_type and att.content_type.startswith("image/"):
+                    attachments_html += f'<div class="att"><a href="{att_url}" target="_blank"><img src="{att_url}" alt="{att_name}"></a></div>'
+                elif att.content_type and att.content_type.startswith("video/"):
+                    attachments_html += f'<div class="att"><video controls src="{att_url}"></video><br><a href="{att_url}" target="_blank">📎 ดาวน์โหลดวิดีโอ: {att_name}</a></div>'
+                else:
+                    attachments_html += f'<div class="att"><a href="{att_url}" target="_blank">📎 ไฟล์แนบ: {att_name}</a></div>'
+
+                # ดาวน์โหลดไฟล์เก็บสำรองไว้ส่งเข้าห้อง Log ด้วย (กรณีไฟล์ไม่ใหญ่เกิน 8MB)
+                if att.size <= 8 * 1024 * 1024 and len(saved_files) < 9:
+                    try:
+                        saved_files.append(await att.to_file())
+                    except Exception:
+                        pass
+
+            embeds_html = ""
+            for emb in msg.embeds:
+                emb_title = html.escape(emb.title) if emb.title else ""
+                emb_desc = html.escape(emb.description).replace("\n", "<br>") if emb.description else ""
+                if emb_title or emb_desc:
+                    embeds_html += f'<div class="embed"><strong>{emb_title}</strong><div>{emb_desc}</div></div>'
+
+            html_rows.append(f"""
+            <div class="msg">
+                <div class="meta"><span class="author">{author_name}</span> <span class="time">{time_str} UTC</span></div>
+                <div class="content">{content_html}</div>
+                {embeds_html}
+                {attachments_html}
+            </div>
+            """)
+
+        html_doc = f"""<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="UTF-8">
+<title>Transcript - {html.escape(channel.name)}</title>
+<style>
+body {{ background-color: #313338; color: #dbdee1; font-family: sans-serif; padding: 20px; }}
+.header {{ background: #2b2d31; padding: 15px; border-radius: 8px; margin-bottom: 20px; border-left: 4px solid #5865f2; }}
+.msg {{ background: #2b2d31; padding: 12px 15px; border-radius: 8px; margin-bottom: 10px; }}
+.meta {{ margin-bottom: 5px; }}
+.author {{ font-weight: bold; color: #ffffff; }}
+.time {{ font-size: 12px; color: #949ba4; margin-left: 8px; }}
+.content {{ line-height: 1.5; word-wrap: break-word; }}
+.embed {{ background: #1e1f22; border-left: 3px solid #5865f2; padding: 8px 12px; margin-top: 8px; border-radius: 4px; font-size: 14px; }}
+.att {{ margin-top: 8px; }}
+.att img {{ max-width: 450px; max-height: 450px; border-radius: 6px; border: 1px solid #1e1f22; }}
+.att video {{ max-width: 450px; border-radius: 6px; }}
+a {{ color: #00a8fc; text-decoration: none; }}
+</style>
+</head>
+<body>
+<div class="header">
+    <h2>📁 ประวัติการสนทนา: #{html.escape(channel.name)}</h2>
+    <p>สาเหตุการปิด: {html.escape(reason)} | จำนวนข้อความทั้งหมด: {msg_count}</p>
+</div>
+{''.join(html_rows) if html_rows else '<p>ไม่มีข้อความในห้องนี้</p>'}
+</body>
+</html>"""
+
+        transcript_file = discord.File(io.BytesIO(html_doc.encode("utf-8")), filename=f"{channel.name}-transcript.html")
+        all_files = [transcript_file] + saved_files
+
+        embed = discord.Embed(
+            title="📁 บันทึกการปิดและลบ Ticket",
+            description=f"**ห้อง:** `{channel.name}`\n**สาเหตุ:** {reason}\n*(เปิดไฟล์ `.html` เพื่อดูหน้าต่างแชตพร้อมรูปภาพและวิดีโอทั้งหมด)*",
+            color=discord.Color.orange(),
+            timestamp=datetime.datetime.now(datetime.timezone.utc)
+        )
+        await log_channel.send(embed=embed, files=all_files)
     await channel.delete()
 
 class TicketControlView(ui.View):
@@ -137,7 +213,7 @@ class TicketControlView(ui.View):
         if interaction.channel.name.startswith("pinned-"):
             await interaction.response.send_message("❌ **ห้องนี้ถูกตั้งค่า 'ห้ามลบ' ไว้!**\nหากต้องการลบห้องนี้ แอดมินต้องกดปุ่ม `📌 ปักหมุด (ห้ามลบ)` เพื่อปลดล็อกก่อนครับ", ephemeral=True)
             return
-        await interaction.response.send_message("กำลังบันทึกประวัติแชตและลบห้องนี้ใน 5 วินาที...")
+        await interaction.response.send_message("กำลังบันทึกประวัติแชต รูปภาพ และลบห้องนี้ใน 5 วินาที...")
         await asyncio.sleep(5)
         await close_and_delete_ticket(interaction.channel, f"ปิดโดย {interaction.user.mention}")
 
