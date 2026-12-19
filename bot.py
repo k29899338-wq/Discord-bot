@@ -18,6 +18,7 @@ DEFAULT_CONFIG = {
     "log_channel_id": 1571849882229276772,
     "ban_channel_id": 1576243031160397944,
     "auto_close_hours": 1,
+    "ticket_counter": 0,
     "staff_role_ids": [
         1571844584567210014,
         1571842867670945874,
@@ -140,7 +141,6 @@ async def close_and_delete_ticket(channel: discord.TextChannel, reason: str):
                 else:
                     attachments_html += f'<div class="att"><a href="{att_url}" target="_blank">📎 ไฟล์แนบ: {att_name}</a></div>'
 
-                # ดาวน์โหลดไฟล์เก็บสำรองไว้ส่งเข้าห้อง Log ด้วย (กรณีไฟล์ไม่ใหญ่เกิน 8MB)
                 if att.size <= 8 * 1024 * 1024 and len(saved_files) < 9:
                     try:
                         saved_files.append(await att.to_file())
@@ -242,11 +242,14 @@ class CreateTicketView(ui.View):
         if not category:
             await interaction.response.send_message("❌ ตั้งค่า Category ไม่ถูกต้อง กรุณาใช้คำสั่ง `/set_ticket_category`", ephemeral=True)
             return
+
+        user_tag = f"UID:{interaction.user.id}"
         uname = interaction.user.name.lower()
-        existing = discord.utils.get(category.text_channels, name=f"ticket-{uname}") or discord.utils.get(category.text_channels, name=f"pinned-{uname}")
-        if existing:
-            await interaction.response.send_message(f"คุณมีห้องที่เปิดอยู่แล้ว: {existing.mention}", ephemeral=True)
-            return
+        for ch in category.text_channels:
+            if ch.name.startswith("ticket-") or ch.name.startswith("pinned-"):
+                if (ch.topic and user_tag in ch.topic) or ch.name in (f"ticket-{uname}", f"pinned-{uname}"):
+                    await interaction.response.send_message(f"คุณมีห้องที่เปิดอยู่แล้ว: {ch.mention}", ephemeral=True)
+                    return
 
         overwrites = {
             guild.default_role: discord.PermissionOverwrite(read_messages=False, send_messages=False),
@@ -262,7 +265,19 @@ class CreateTicketView(ui.View):
             if blocked_role:
                 overwrites[blocked_role] = discord.PermissionOverwrite(read_messages=False, send_messages=False)
 
-        ticket_channel = await guild.create_text_channel(name=f"ticket-{interaction.user.name}", category=category, overwrites=overwrites)
+        ticket_num = config.get("ticket_counter", 0) + 1
+        config["ticket_counter"] = ticket_num
+        save_config(config)
+
+        channel_name = f"ticket-{ticket_num:04d}"
+        topic_text = f"ผู้เปิด: {interaction.user.name} | {user_tag}"
+
+        ticket_channel = await guild.create_text_channel(
+            name=channel_name,
+            category=category,
+            overwrites=overwrites,
+            topic=topic_text
+        )
         await interaction.response.send_message(f"สร้างห้องเรียบร้อยแล้ว: {ticket_channel.mention}", ephemeral=True)
         await ticket_channel.send(f"สวัสดี {interaction.user.mention} กรุณาแจ้งรายละเอียดที่ต้องการติดต่อ\n*(ระบบจะลบห้องอัตโนมัติหากไม่มีการพูดคุยเกิน {config['auto_close_hours']} ชั่วโมง ยกเว้นห้องที่แอดมินกดปักหมุดไว้)*", view=TicketControlView())
 
@@ -449,6 +464,7 @@ async def view_config(interaction: discord.Interaction):
     embed.add_field(name="ห้อง Log แชต", value=f"<#{config['log_channel_id']}>", inline=True)
     embed.add_field(name="ห้องแจ้งแบน", value=f"<#{ban_ch_id}>", inline=True)
     embed.add_field(name="เวลาลบอัตโนมัติ", value=f"{config['auto_close_hours']} ชั่วโมง", inline=True)
+    embed.add_field(name="เลข Ticket ล่าสุด", value=f"#{config.get('ticket_counter', 0):04d}", inline=True)
     embed.add_field(name="ยศทีมงาน (เห็น/ตอบได้)", value=", ".join(staff_mentions) or "ไม่มี", inline=False)
     embed.add_field(name="ยศที่ถูกบล็อก (ห้ามเห็น)", value=", ".join(blocked_mentions) or "ไม่มี", inline=False)
     await interaction.response.send_message(embed=embed, ephemeral=True)
